@@ -1721,13 +1721,40 @@ await test("a GitHub remote adds optional PRs and Issues tabs, CI status chip, a
     await settle();
     const prTree = p.render(cx);
     assert.ok(texts(prTree).includes("Multi-provider comments"), "PR list renders lazily on tab click");
-    byId(prTree, "forge-review-3").handlers.click({}, cx);
+
+    // The reviewer filter asks gh for the PRs where the signed-in user is a reviewer, and lists them.
+    assert.ok(byId(prTree, "forge-reviewer-filter"), "the PR tab offers a Reviewing me filter");
+    byId(prTree, "forge-reviewer-filter").handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a[0] === "pr" && a[1] === "list" && a.includes("review-requested:@me")), "the filter queries the PRs where the user is a reviewer");
+    const reviewerTree = p.render(cx);
+    assert.ok(texts(reviewerTree).includes("Multi-provider comments"), "the filtered list renders");
+    byId(reviewerTree, "forge-review-3").handlers.click({}, cx);
     await settle();
 
     H.currentProps = { role: "forge", space: "sp1" };
     const fv = new ForgeView(); fv.init(cx); await settle();
     const detailText = texts(fv.render(cx)).join("\n");
     assert.ok(detailText.includes("#3 Multi-provider comments") && detailText.includes("@bob") && detailText.includes("@dave (approved)") && detailText.includes("mods/git-changes/comments.js:12"), detailText);
+
+    // Approve runs gh pr review --approve on the open PR, then reports the result.
+    const actionId = (tree, suffix) => walk(tree).find((n) => typeof n.id === "string" && n.id.endsWith(suffix))?.id;
+    const approveId = actionId(fv.render(cx), "-approve");
+    assert.ok(approveId, "an open PR offers an Approve button");
+    walk(fv.render(cx)).find((n) => n.id === approveId).handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a.join(" ") === "pr review 3 --approve"), "Approve runs gh pr review 3 --approve");
+    assert.ok(H.notes.some((n) => n.title === "Approved" && n.level === "success"), "a successful approve is reported");
+
+    // Squash merge needs a second click: the first only asks for confirmation.
+    const idOf = (tree, id) => walk(tree).find((n) => n.id === id);
+    idOf(fv.render(cx), actionId(fv.render(cx), "-merge")).handlers.click({}, cx);
+    await settle();
+    assert.ok(!ghCalls.some((a) => a[0] === "pr" && a[1] === "merge"), "the first click on Squash & merge does not merge");
+    idOf(fv.render(cx), actionId(fv.render(cx), "-merge-confirm")).handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a.join(" ") === "pr merge 3 --squash"), "the confirmed click runs gh pr merge 3 --squash");
+    assert.ok(H.notes.some((n) => n.title === "Squash merged" && n.level === "success"), "a successful squash merge is reported");
 
     p.toggleForgeTabs(cx);
     assert.ok(!byId(p.render(cx), "tab-reviews"), "users can hide forge tabs if they want pure git");
