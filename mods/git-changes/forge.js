@@ -456,3 +456,52 @@ export async function postComment(execFn, forge, item, body, opts) {
     : (item.kind === "review" ? ["mr", "note", n, "--message", text] : ["issue", "note", n, "--message", text]);
   await runCli(execFn, forge, args, opts);
 }
+
+/** A branch-safe slug of an issue title: lowercase ASCII words joined by "-", at most 40 characters. */
+export const issueSlug = (title) => String(title ?? "")
+  .toLowerCase().replace(/ł/g, "l") // "ł" has no decomposition, so NFKD alone would drop it
+  .normalize("NFKD").replace(/[̀-ͯ]/g, "")
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+
+/** The branch for an issue, named by the repository rule `issue/<number>_<short-description>`. */
+export const issueBranchName = (number, title) => `issue/${number}_${issueSlug(title) || "work"}`;
+
+/** The folder of an issue's worktree: next to the repository, as `<repo>-issue-<number>`. */
+export const issueWorktreePath = (root, number) => {
+  const clean = String(root).replace(/\/+$/, "");
+  const cut = clean.lastIndexOf("/");
+  return `${clean.slice(0, cut)}/${clean.slice(cut + 1)}-issue-${number}`;
+};
+
+const DEFAULT_AGENT_INSTRUCTIONS = "Work on this issue in this worktree. Keep the change small, follow the repository's AGENTS.md or CLAUDE.md, and commit your work on the branch.";
+
+/** The first message for the agent: the issue (number, title, URL, description) and the person's own instructions. */
+export const issuePrompt = (issue, instructions = "", repo = "") => {
+  const lines = [`Work on issue #${issue.number}${repo ? ` of ${repo}` : ""}: ${String(issue.title ?? "").trim()}`];
+  if (issue.url) lines.push(`Issue: ${issue.url}`);
+  lines.push("", "Issue description:", String(issue.body ?? "").trim() || "(no description)",
+    "", "Instructions:", String(instructions ?? "").trim() || DEFAULT_AGENT_INSTRUCTIONS);
+  return lines.join("\n");
+};
+
+const gitOut = async (execFn, args, opts) => {
+  let r;
+  try { r = await execFn("git", args, { timeout: 20000, ...opts }); }
+  catch (e) { throw new Error(String(e?.message ?? e)); }
+  if (r.code !== 0) throw new Error(String(r.stderr || r.stdout || `git ${args[0]} failed`).trim());
+  return String(r.stdout ?? "").trim();
+};
+
+/**
+ * Creates the worktree for an issue: a new branch `issue/<number>_<slug>` from the remote's
+ * default branch (what origin/HEAD points to), in a folder next to the repository. Nothing is
+ * fetched, so the base is the default branch as it was last fetched. Returns { branch, path, base }.
+ */
+export async function createIssueWorktree(execFn, { root, on, number, title }) {
+  const opts = { cwd: root, on };
+  const base = await gitOut(execFn, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], opts).catch(() => "");
+  if (!base) throw new Error("origin/HEAD is not set — run `git remote set-head origin -a` in the repository");
+  const branch = issueBranchName(number, title), path = issueWorktreePath(root, number);
+  await gitOut(execFn, ["worktree", "add", "-b", branch, path, base], opts);
+  return { branch, path, base };
+}
