@@ -158,31 +158,48 @@ await atest("listReviews sends the reviewer filter to the CLI and keeps the work
   assert.equal(rec.calls[0].opts.cwd, "/repo");
 });
 
-await atest("approve runs gh pr review --approve on GitHub and glab mr approve on GitLab", async () => {
+const SHA = "9f1c2ab7e0d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8";
+
+await atest("approve runs gh pr review --approve on GitHub and glab mr approve --sha on GitLab", async () => {
   const gl = recordingExec();
-  await F.approveReview(gl.fn, GL, 12, { cwd: "/repo" });
-  assert.deepEqual(gl.calls[0].args, ["mr", "approve", "12"]);
+  await F.approveReview(gl.fn, GL, 12, { cwd: "/repo" }, SHA);
+  assert.deepEqual(gl.calls[0].args, ["mr", "approve", "12", "--sha", SHA]);
   assert.equal(gl.calls[0].cli, "glab");
 
   const gh = recordingExec();
-  await F.approveReview(gh.fn, GH, 34, { cwd: "/repo" });
+  await F.approveReview(gh.fn, GH, 34, { cwd: "/repo" }, SHA);
   assert.deepEqual(gh.calls[0].args, ["pr", "review", "34", "--approve"]);
   assert.equal(gh.calls[0].cli, "gh");
 });
 
-await atest("squash merge passes non-interactive flags on both forges", async () => {
+await atest("squash merge is bound to the reviewed head commit on both forges", async () => {
   const gl = recordingExec();
-  await F.squashMergeReview(gl.fn, GL, 12, { cwd: "/repo" });
-  assert.deepEqual(gl.calls[0].args, ["mr", "merge", "12", "--squash", "--yes"]);
+  await F.squashMergeReview(gl.fn, GL, 12, { cwd: "/repo" }, SHA);
+  assert.deepEqual(gl.calls[0].args, ["mr", "merge", "12", "--squash", "--sha", SHA, "--yes"]);
 
   const gh = recordingExec();
-  await F.squashMergeReview(gh.fn, GH, 34, { cwd: "/repo" });
-  assert.deepEqual(gh.calls[0].args, ["pr", "merge", "34", "--squash"]);
+  await F.squashMergeReview(gh.fn, GH, 34, { cwd: "/repo" }, SHA);
+  assert.deepEqual(gh.calls[0].args, ["pr", "merge", "34", "--squash", "--match-head-commit", SHA]);
+});
+
+await atest("merge and GitLab approve refuse to run without the head commit", async () => {
+  const rec = recordingExec();
+  await assert.rejects(F.squashMergeReview(rec.fn, GH, 34, {}), /head commit is not known/);
+  await assert.rejects(F.squashMergeReview(rec.fn, GL, 34, {}, "  "), /head commit is not known/);
+  await assert.rejects(F.approveReview(rec.fn, GL, 34, {}), /head commit is not known/);
+  assert.equal(rec.calls.length, 0, "no CLI call happens without a head commit");
+});
+
+await atest("the detail parsers keep the head commit: headRefOid on GitHub, sha on GitLab", async () => {
+  const gh = F.parseGitHubReviewDetail(JSON.stringify({ number: 3, title: "t", state: "OPEN", isDraft: false, headRefName: "f", baseRefName: "main", headRefOid: SHA }));
+  assert.equal(gh.headSha, SHA);
+  const gl = F.parseGitLabReviewDetail(JSON.stringify({ iid: 7, title: "t", state: "opened", sha: SHA, source_branch: "f", target_branch: "main" }));
+  assert.equal(gl.headSha, SHA);
 });
 
 await atest("a refused merge throws the CLI's own message; a missing CLI gets the install hint", async () => {
-  const failed = recordingExec({ code: 1, stdout: "", stderr: "Pull request is not mergeable: the base branch policy prohibits the merge" });
-  await assert.rejects(F.squashMergeReview(failed.fn, GH, 34, {}), /not mergeable/);
+  const failed = recordingExec({ code: 1, stdout: "", stderr: "Pull request is not mergeable: the head commit changed" });
+  await assert.rejects(F.squashMergeReview(failed.fn, GH, 34, {}, SHA), /not mergeable/);
 
   const missing = async () => { const e = new Error("spawn gh ENOENT"); e.code = "ENOENT"; throw e; };
   await assert.rejects(F.approveReview(missing, GH, 1, {}), /gh CLI not found/);

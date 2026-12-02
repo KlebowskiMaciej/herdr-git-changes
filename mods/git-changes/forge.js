@@ -218,6 +218,7 @@ export function parseGitHubReviewDetail(prJson, inlineJson = "[]") {
     reviewers: [...reviewMap.entries()].map(([login, state]) => ({ login, state })),
     labels: (pr.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean),
     head: pr.headRefName || "",
+    headSha: pr.headRefOid || "",
     base: pr.baseRefName || "",
     updatedAt: pr.updatedAt || "",
     checks: parseGitHubChecks(pr.statusCheckRollup),
@@ -258,6 +259,7 @@ export function parseGitLabReviewDetail(mrJson, notesJson = "[]") {
     reviewers: (mr.reviewers ?? []).map((r) => ({ login: loginOf(r), state: "requested" })).filter((r) => r.login),
     labels: (mr.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean),
     head: mr.source_branch || "",
+    headSha: mr.sha || "",
     base: mr.target_branch || "",
     updatedAt: mr.updated_at || "",
     checks,
@@ -338,7 +340,7 @@ export function parseGitLabIssueDetail(json, notesJson = "[]") {
 // --- CLI command builders ----------------------------------------------------
 
 const GH_PR_LIST_FIELDS = "number,title,state,isDraft,author,assignees,reviewRequests,reviewDecision,headRefName,baseRefName,updatedAt,url,statusCheckRollup,comments,labels";
-const GH_PR_VIEW_FIELDS = `${GH_PR_LIST_FIELDS},body,reviews,files`;
+const GH_PR_VIEW_FIELDS = `${GH_PR_LIST_FIELDS},body,reviews,files,headRefOid`;
 const GH_ISSUE_FIELDS = "number,title,state,author,assignees,labels,updatedAt,url,comments";
 const GH_RUN_FIELDS = "databaseId,displayTitle,name,status,conclusion,url,workflowName,updatedAt";
 
@@ -461,22 +463,34 @@ export async function postComment(execFn, forge, item, body, opts) {
   await runCli(execFn, forge, args, opts);
 }
 
-/** Approves a PR/MR as the signed-in user (`gh pr review --approve`, `glab mr approve`). */
-export async function approveReview(execFn, forge, number, opts) {
+// The head commit the person was looking at when they clicked. Both actions pass it to the
+// CLI, so the forge refuses if the branch has moved since: unreviewed commits are never merged.
+const requireHead = (headSha) => {
+  const sha = String(headSha ?? "").trim();
+  if (!sha) throw new Error("The head commit is not known yet — reload the PR/MR, then try again");
+  return sha;
+};
+
+/**
+ * Approves a PR/MR as the signed-in user. GitLab binds the approval to `headSha` (`glab mr approve --sha`).
+ * `gh pr review` has no commit check, so on GitHub the approval applies to the PR's current head.
+ */
+export async function approveReview(execFn, forge, number, opts, headSha) {
   const n = String(number);
   await runCli(execFn, forge, forge.kind === "github"
     ? ["pr", "review", n, "--approve"]
-    : ["mr", "approve", n], opts);
+    : ["mr", "approve", n, "--sha", requireHead(headSha)], opts);
 }
 
 /**
- * Squash-merges a PR/MR into its target branch. Both CLIs get non-interactive flags
- * (`--squash`, glab's `--yes`), so the 20 s exec timeout never waits on a prompt.
- * Branch deletion is left to the forge's own settings.
+ * Squash-merges a PR/MR into its target branch, only while its head is still `headSha`
+ * (`gh pr merge --match-head-commit`, `glab mr merge --sha`). Both CLIs get non-interactive
+ * flags, so the 20 s exec timeout never waits on a prompt. Branch deletion is left to the
+ * forge's own settings.
  */
-export async function squashMergeReview(execFn, forge, number, opts) {
-  const n = String(number);
+export async function squashMergeReview(execFn, forge, number, opts, headSha) {
+  const n = String(number), sha = requireHead(headSha);
   await runCli(execFn, forge, forge.kind === "github"
-    ? ["pr", "merge", n, "--squash"]
-    : ["mr", "merge", n, "--squash", "--yes"], opts);
+    ? ["pr", "merge", n, "--squash", "--match-head-commit", sha]
+    : ["mr", "merge", n, "--squash", "--sha", sha, "--yes"], opts);
 }

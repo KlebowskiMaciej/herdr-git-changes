@@ -228,11 +228,13 @@ export class ForgeView {
     if (this.acting || !this.item || !this.source?.forge) return;
     const { root, on, forge } = this.source, item = this.item;
     const ref = forge.kind === "gitlab" ? "!" : "#";
+    // The head shown on screen; the forge refuses the action if the branch has moved since.
+    const headSha = this.detail?.headSha ?? "";
     this.acting = action;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await run(exec, forge, item.number, { cwd: root, on });
+        await run(exec, forge, item.number, { cwd: root, on }, headSha);
         notify({ title: label, body: `${forge.singular} ${ref}${item.number}`, level: "success" });
         this.reload(cx);
       } catch (e) {
