@@ -121,4 +121,71 @@ test("GitLab MR and Issue parsers normalize into the same shape", () => {
   assert.deepEqual(issues[0].labels, ["feat"]);
 });
 
+// Async variant of `test`: the same report line, awaiting the body.
+const atest = async (name, fn) => {
+  try { await fn(); passed++; console.log(`ok   ${name}`); }
+  catch (e) { console.log(`FAIL ${name}\n     ${e.message.split("\n").join("\n     ")}`); process.exitCode = 1; }
+};
+
+// A fake exec that records every call and answers with the given result.
+const recordingExec = (result = { code: 0, stdout: "[]", stderr: "" }) => {
+  const calls = [];
+  const fn = async (cli, args, opts) => { calls.push({ cli, args, opts }); return result; };
+  return { fn, calls };
+};
+const GH = { kind: "github", cli: "gh", repo: "o/r" };
+const GL = { kind: "gitlab", cli: "glab", repo: "g/r" };
+
+test("the reviewer filter is server-side on both forges, with a page of 100", () => {
+  assert.deepEqual(F.reviewListArgs(GL, "open", { reviewer: true }),
+    ["mr", "list", "--reviewer=@me", "--per-page", "100", "--output", "json"]);
+  assert.deepEqual(F.reviewListArgs(GL, "closed", { reviewer: true }),
+    ["mr", "list", "--closed", "--reviewer=@me", "--per-page", "100", "--output", "json"]);
+  const gh = F.reviewListArgs(GH, "open", { reviewer: true });
+  assert.deepEqual(gh.slice(0, 6), ["pr", "list", "--state", "open", "--limit", "100"]);
+  assert.deepEqual(gh.slice(6, 8), ["--search", "review-requested:@me"]);
+  // Without the filter the lists keep their previous arguments.
+  assert.deepEqual(F.reviewListArgs(GL), ["mr", "list", "--output", "json"]);
+  assert.ok(!F.reviewListArgs(GH).includes("--search"));
+  assert.equal(F.reviewListArgs(GH)[F.reviewListArgs(GH).indexOf("--limit") + 1], "30");
+});
+
+await atest("listReviews sends the reviewer filter to the CLI and keeps the working directory", async () => {
+  const rec = recordingExec();
+  await F.listReviews(rec.fn, GL, "open", { cwd: "/repo" }, { reviewer: true });
+  assert.deepEqual(rec.calls[0].args, ["mr", "list", "--reviewer=@me", "--per-page", "100", "--output", "json"]);
+  assert.equal(rec.calls[0].cli, "glab");
+  assert.equal(rec.calls[0].opts.cwd, "/repo");
+});
+
+await atest("approve runs gh pr review --approve on GitHub and glab mr approve on GitLab", async () => {
+  const gl = recordingExec();
+  await F.approveReview(gl.fn, GL, 12, { cwd: "/repo" });
+  assert.deepEqual(gl.calls[0].args, ["mr", "approve", "12"]);
+  assert.equal(gl.calls[0].cli, "glab");
+
+  const gh = recordingExec();
+  await F.approveReview(gh.fn, GH, 34, { cwd: "/repo" });
+  assert.deepEqual(gh.calls[0].args, ["pr", "review", "34", "--approve"]);
+  assert.equal(gh.calls[0].cli, "gh");
+});
+
+await atest("squash merge passes non-interactive flags on both forges", async () => {
+  const gl = recordingExec();
+  await F.squashMergeReview(gl.fn, GL, 12, { cwd: "/repo" });
+  assert.deepEqual(gl.calls[0].args, ["mr", "merge", "12", "--squash", "--yes"]);
+
+  const gh = recordingExec();
+  await F.squashMergeReview(gh.fn, GH, 34, { cwd: "/repo" });
+  assert.deepEqual(gh.calls[0].args, ["pr", "merge", "34", "--squash"]);
+});
+
+await atest("a refused merge throws the CLI's own message; a missing CLI gets the install hint", async () => {
+  const failed = recordingExec({ code: 1, stdout: "", stderr: "Pull request is not mergeable: the base branch policy prohibits the merge" });
+  await assert.rejects(F.squashMergeReview(failed.fn, GH, 34, {}), /not mergeable/);
+
+  const missing = async () => { const e = new Error("spawn gh ENOENT"); e.code = "ENOENT"; throw e; };
+  await assert.rejects(F.approveReview(missing, GH, 1, {}), /gh CLI not found/);
+});
+
 console.log(`${passed} passed`);

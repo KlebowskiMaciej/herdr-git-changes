@@ -342,9 +342,13 @@ const GH_PR_VIEW_FIELDS = `${GH_PR_LIST_FIELDS},body,reviews,files`;
 const GH_ISSUE_FIELDS = "number,title,state,author,assignees,labels,updatedAt,url,comments";
 const GH_RUN_FIELDS = "databaseId,displayTitle,name,status,conclusion,url,workflowName,updatedAt";
 
-export const reviewListArgs = (forge, state = "open") => (forge.kind === "github"
-  ? ["pr", "list", "--state", state, "--limit", "30", "--json", GH_PR_LIST_FIELDS]
-  : ["mr", "list", ...(state === "closed" ? ["--closed"] : []), "--output", "json"]);
+// `reviewer` narrows the list to the PRs/MRs where the signed-in user is a reviewer.
+// The filter runs on the server (glab --reviewer=@me, gh review-requested:@me), so it is
+// not cut by the fetched page; the page size is raised to 100 for it.
+export const reviewListArgs = (forge, state = "open", { reviewer = false } = {}) => (forge.kind === "github"
+  ? ["pr", "list", "--state", state, "--limit", reviewer ? "100" : "30",
+    ...(reviewer ? ["--search", "review-requested:@me"] : []), "--json", GH_PR_LIST_FIELDS]
+  : ["mr", "list", ...(state === "closed" ? ["--closed"] : []), ...(reviewer ? ["--reviewer=@me", "--per-page", "100"] : []), "--output", "json"]);
 
 export const issueListArgs = (forge, state = "open") => (forge.kind === "github"
   ? ["issue", "list", "--state", state, "--limit", "30", "--json", GH_ISSUE_FIELDS]
@@ -410,8 +414,8 @@ export async function loadJobLog(execFn, forge, job, opts) {
   return lines.length > 200 ? `… (${lines.length - 200} earlier lines omitted)\n${lines.slice(-200).join("\n")}` : clean;
 }
 
-export async function listReviews(execFn, forge, state, opts) {
-  const out = await runCli(execFn, forge, reviewListArgs(forge, state), opts);
+export async function listReviews(execFn, forge, state, opts, filter = {}) {
+  const out = await runCli(execFn, forge, reviewListArgs(forge, state, filter), opts);
   return forge.kind === "github" ? parseGitHubReviews(out) : parseGitLabReviews(out);
 }
 
@@ -455,4 +459,24 @@ export async function postComment(execFn, forge, item, body, opts) {
     ? (item.kind === "review" ? ["pr", "comment", n, "--body", text] : ["issue", "comment", n, "--body", text])
     : (item.kind === "review" ? ["mr", "note", n, "--message", text] : ["issue", "note", n, "--message", text]);
   await runCli(execFn, forge, args, opts);
+}
+
+/** Approves a PR/MR as the signed-in user (`gh pr review --approve`, `glab mr approve`). */
+export async function approveReview(execFn, forge, number, opts) {
+  const n = String(number);
+  await runCli(execFn, forge, forge.kind === "github"
+    ? ["pr", "review", n, "--approve"]
+    : ["mr", "approve", n], opts);
+}
+
+/**
+ * Squash-merges a PR/MR into its target branch. Both CLIs get non-interactive flags
+ * (`--squash`, glab's `--yes`), so the 20 s exec timeout never waits on a prompt.
+ * Branch deletion is left to the forge's own settings.
+ */
+export async function squashMergeReview(execFn, forge, number, opts) {
+  const n = String(number);
+  await runCli(execFn, forge, forge.kind === "github"
+    ? ["pr", "merge", n, "--squash"]
+    : ["mr", "merge", n, "--squash", "--yes"], opts);
 }
