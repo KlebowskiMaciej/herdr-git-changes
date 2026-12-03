@@ -127,6 +127,26 @@ const atest = async (name, fn) => {
   catch (e) { console.log(`FAIL ${name}\n     ${e.message.split("\n").join("\n     ")}`); process.exitCode = 1; }
 };
 
+test("parseUnifiedDiff splits a PR diff by file path", () => {
+  const raw = [
+    "diff --git a/src/a.js b/src/a.js",
+    "index 111..222 100644",
+    "--- a/src/a.js",
+    "+++ b/src/a.js",
+    "@@ -1,2 +1,2 @@",
+    "-old",
+    "+new",
+    "diff --git a/src/b.js b/src/b.js",
+    "--- a/src/b.js",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-gone",
+  ].join("\n");
+  const diffs = F.parseUnifiedDiff(raw);
+  assert.equal(diffs["src/a.js"], "@@ -1,2 +1,2 @@\n-old\n+new");
+  assert.equal(diffs["src/b.js"], "@@ -1 +0,0 @@\n-gone");
+});
+
 // A fake exec that records every call and answers with the given result.
 const recordingExec = (result = { code: 0, stdout: "[]", stderr: "" }) => {
   const calls = [];
