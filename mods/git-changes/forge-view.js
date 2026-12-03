@@ -232,7 +232,8 @@ export class ForgeView {
           ? div().text_size(11.5).text_color(t.dim).child("No AI CLI is installed on this machine.")
           : h_flex().gap(6).children(this.agents.map(chip)))
       .when(this.agents?.length > 0, (e) => e
-        .child(Textarea.new(this.instructionBox).w_full().h(64).text_size(12).text_color(t.foreground))
+        .child(div().p(6).rounded(6).border_1().border_color(t.border).bg(t.background)
+          .child(Textarea.new(this.instructionBox).w_full().h(64).text_size(12).text_color(t.foreground)))
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
             .child(agent ? `${agent.name} works in a new worktree next to the repository` : "Pick an agent"))
