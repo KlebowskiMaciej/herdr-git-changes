@@ -505,16 +505,31 @@ const gitOut = async (execFn, args, opts) => {
   return String(r.stdout ?? "").trim();
 };
 
+/** The checkouts from `git worktree list --porcelain`, the main one first: { path, branch } each. */
+export const parseWorktreeList = (text) => String(text ?? "").split(/\n\s*\n/).map((block) => {
+  const path = block.match(/^worktree (.+)$/m)?.[1];
+  return path ? { path, branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? null } : null;
+}).filter(Boolean);
+
 /**
- * Creates the worktree for an issue: a new branch `issue/<number>_<slug>` from the remote's
- * default branch (what origin/HEAD points to), in a folder next to the repository. Nothing is
- * fetched, so the base is the default branch as it was last fetched. Returns { branch, path, base }.
+ * Creates the worktree for an issue. The remote is fetched first, then the new branch
+ * `issue/<number>_<slug>` starts from the remote's default branch (origin/HEAD) without tracking
+ * it, so `git push` publishes the issue branch under its own name. The folder sits next to the
+ * main checkout as `<repo>-issue-<number>`, even when `root` is one of its linked worktrees.
+ * Running it again reuses the worktree or branch that already exists. Returns { branch, path, base, reused }.
  */
 export async function createIssueWorktree(execFn, { root, on, number, title }) {
-  const opts = { cwd: root, on };
-  const base = await gitOut(execFn, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], opts).catch(() => "");
+  const git = (args, timeout = 20000) => gitOut(execFn, args, { cwd: root, on, timeout });
+  await git(["fetch", "origin"], 600000);
+  const base = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).catch(() => "");
   if (!base) throw new Error("origin/HEAD is not set — run `git remote set-head origin -a` in the repository");
-  const branch = issueBranchName(number, title), path = issueWorktreePath(root, number);
-  await gitOut(execFn, ["worktree", "add", "-b", branch, path, base], opts);
-  return { branch, path, base };
+  const checkouts = parseWorktreeList(await git(["worktree", "list", "--porcelain"]));
+  const branch = issueBranchName(number, title);
+  const path = issueWorktreePath(checkouts[0]?.path ?? root, number);
+  const existing = checkouts.find((c) => c.path === path);
+  if (existing) return { branch: existing.branch ?? branch, path, base, reused: true };
+  const branchExists = await git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).then(() => true, () => false);
+  if (branchExists) await git(["worktree", "add", path, branch], 600000);
+  else await git(["worktree", "add", "--no-track", "-b", branch, path, base], 600000);
+  return { branch, path, base, reused: false };
 }

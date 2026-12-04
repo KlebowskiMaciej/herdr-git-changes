@@ -7,6 +7,13 @@ import * as F from "./forge.js";
 import { icon } from "./menu.js";
 import { loadProviders } from "./comments.js";
 
+// The space already made for a checkout on `on`: its folder is the checkout, or one of its terminals is in it.
+const spaceAt = (path, on) => {
+  const all = panes();
+  return spaces().find((s) => (s.machine ?? null) === (on ?? null)
+    && (s.folder === path || (s.tabs ?? []).some((c) => all.some((p) => p.tab === c.id && p.cwd === path))));
+};
+
 const VIEW_KEY = "git-changes.forgeView";
 
 function liveTab(spaceId, id) {
@@ -236,7 +243,7 @@ export class ForgeView {
           .child(Textarea.new(this.instructionBox).w_full().h(64).text_size(12).text_color(t.foreground)))
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
-            .child(agent ? `${agent.name} works in a new worktree next to the repository` : "Pick an agent"))
+            .child(agent ? `${agent.name} works in a new worktree, in its own space` : "Pick an agent"))
           .child(h_flex().id(`${this.uid}-start-agent`).h(24).px(10).items_center().rounded(6)
             .cursor_pointer().text_size(11.5).font_semibold()
             .bg(agent && !this.starting ? t.accent : t.raised).text_color(agent && !this.starting ? t.background : t.dim)
@@ -245,11 +252,12 @@ export class ForgeView {
             .child(this.starting ? "Starting…" : "Start agent"))));
   }
 
-  // Creates the issue's worktree and opens the chosen agent there, as a tab in the repository's space.
+  // Creates the issue's worktree and starts the chosen agent in it, in the worktree's own space
+  // (the space nests under the repository in the sidebar), as herdr's "new worktree" does.
   startAgent(cx) {
     const agent = (this.agents ?? []).find((a) => a.key === this.agentKey);
     if (this.starting || !agent || !this.detail || !this.source?.forge) return;
-    const { root, on, forge } = this.source, issue = this.detail, space = this.space;
+    const { root, on, forge } = this.source, issue = this.detail;
     const instructions = this.instructionBox.value();
     this.starting = true;
     cx.notify();
@@ -257,8 +265,11 @@ export class ForgeView {
       try {
         const made = await F.createIssueWorktree(exec, { root, on, number: issue.number, title: issue.title });
         const task = F.issuePrompt(issue, instructions, forge.repo);
-        run("tab.new", { space, folder: made.path, name: `#${issue.number} ${agent.name}`, argv: F.agentTaskArgv(agent.run), task, focus: true });
-        notify({ title: "Agent started", body: `${agent.name} on ${made.branch}`, level: "success" });
+        const argv = F.agentTaskArgv(agent.run);
+        const own = spaceAt(made.path, on);
+        if (own) run("tab.new", { space: own.id, folder: made.path, name: `#${issue.number} ${agent.name}`, argv, task, focus: true });
+        else run("space.new", { folder: made.path, machine: on ?? "", argv, task, focus: true });
+        notify({ title: "Agent started", body: `${agent.name} on ${made.branch}${made.reused ? " (existing worktree)" : ""}`, level: "success" });
       } catch (e) {
         notify({ title: "Could not start the agent", body: String(e?.message ?? e), level: "error" });
       } finally {
