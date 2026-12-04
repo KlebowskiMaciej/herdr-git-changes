@@ -303,13 +303,15 @@ is stored in the mod: it runs your own `gh` or `glab`, signed in as you.
   PRs & Issues tabs* (*MRs* on GitLab). The CI chip goes too.
 - **Start an agent on an issue:** the detail view of an open issue lists the
   installed AI CLIs. Pick one, add optional instructions and click **Start
-  agent**. The mod creates a worktree for the issue on the branch
-  `issue/<number>_<short-description>`, from the remote's default branch
-  (`origin/HEAD`, as last fetched), in a folder next to the repository
-  (`<repo>-issue-<number>`). The agent opens there as a tab in the repository's
-  space, with the issue (number, title, URL, description) and your instructions
-  as its first message. Nothing is fetched. If `origin/HEAD` is not set, run
-  `git remote set-head origin -a` first.
+  agent**. The mod fetches `origin`, then creates a worktree for the issue on
+  the branch `issue/<number>_<short-description>`, from the remote's default
+  branch (`origin/HEAD`) as just fetched. The branch does not track `origin`,
+  so `git push` publishes it under its own name. The worktree folder is next to
+  the main checkout (`<repo>-issue-<number>`), and the agent starts there in its
+  own space, which the sidebar nests under the repository, with the issue
+  (number, title, URL, description) and your instructions as its first message.
+  Starting again on the same issue reuses its worktree. If `origin/HEAD` is not
+  set, run `git remote set-head origin -a` first.
 - Links open only when they start with `http://` or `https://`.
 
 ### History tab
